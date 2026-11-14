@@ -8,12 +8,8 @@ costmap updates, 30 s decay, a bend) through:
   layer's changed-only drawing (rolling: changed tiles in the window plus the
   strips the window moved into; static: changed tiles).
 
-and fails if, after any update the new code draws, a cell of a tile still in
-the map differs. The new code skips 30% of updates at random (at most 3 in a
-row), as the layer does when a mask is being written. Cells whose tile has
-expired keep whatever was last drawn into them (the layer never clears them),
-so they depend on update timing; they are counted and printed, not failed. It
-also prints the time per mask and per update for each.
+and fails if the two layer grids differ in any cell after any update. It also
+prints the time per mask and per update for each.
 
 ```bash
 cd test/equivalence

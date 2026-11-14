@@ -340,35 +340,12 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
     return;
   }
 
-  if (draw_state_.size() != segmentation_tile_maps.size()) {
-    draw_state_.assign(segmentation_tile_maps.size(), DrawState{});
-  }
-  if (full_redraw_) {
-    for (auto & st : draw_state_) {st.full = true;}
-    full_redraw_ = false;
-  }
-
   // Process each tile map one at a time
-  for (size_t bi = 0; bi < segmentation_tile_maps.size(); ++bi)
+  for (auto& tile_map_pair : segmentation_tile_maps)
   {
-    auto& tile_map = segmentation_tile_maps[bi].first;
-    auto buffer = segmentation_tile_maps[bi].second;
-    DrawState & st = draw_state_[bi];
-    // This runs under the costmap lock, which the controller needs too. If a
-    // mask is being written into this buffer right now (~30-40 ms on the
-    // Orin), skip it for this update rather than wait: its changed tiles stay
-    // queued and its window strips are measured from where it last drew, so
-    // the next update draws everything this one would have. Wait anyway after
-    // a few skips in a row, so a busy buffer cannot starve the costmap.
-    if (st.skips < kMaxSkips) {
-      if (!buffer->tryLock()) {
-        ++st.skips;
-        continue;
-      }
-    } else {
-      buffer->lock();
-    }
-    st.skips = 0;
+    auto& tile_map = tile_map_pair.first;
+    auto buffer = tile_map_pair.second;
+    buffer->lock();
     
     // Purge old observations in updateBounds before computing costs to ensure the costmap accurately reflects the current state after decay, maintaining consistency between the buffer and the costmap.
     tile_map->purgeOldObservations(current_time);
@@ -400,7 +377,7 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
       touch(tile_world_coords.x, tile_world_coords.y, min_x, min_y, max_x, max_y);
     };
 
-    if (st.full)
+    if (full_redraw_)
     {
       for (auto & tile : *tile_map)
       {
@@ -446,7 +423,7 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
       };
       const double ox = getOriginX(), oy = getOriginY();
       const double w = getSizeInMetersX(), h = getSizeInMetersY();
-      const double px = st.ox, py = st.oy;
+      const double px = drawn_origin_x_, py = drawn_origin_y_;
       if (std::fabs(ox - px) >= w || std::fabs(oy - py) >= h)
       {
         draw_rect(ox, oy, ox + w, oy + h);
@@ -470,11 +447,11 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
         }
       }
     }
-    st.full = false;
-    st.ox = getOriginX();
-    st.oy = getOriginY();
     buffer->unlock();
   }
+  full_redraw_ = false;
+  drawn_origin_x_ = getOriginX();
+  drawn_origin_y_ = getOriginY();
 
   current_ = true;
 }
