@@ -108,6 +108,10 @@ class SemanticSegmentationLayer : public nav2_costmap_2d::CostmapLayer
      * @brief Reset this costmap
      */
     virtual void reset();
+    /**
+     * @brief Resizes the layer grid to the master grid; forces a full redraw.
+     */
+    void matchSize() override;
 
     virtual void onFootprintChanged();
 
@@ -183,6 +187,12 @@ class SemanticSegmentationLayer : public nav2_costmap_2d::CostmapLayer
     std::map<std::string, uint8_t> class_map_;
 
     bool rolling_window_;
+    // Redraw every tile on the next updateBounds (first update, reset, a
+    // parameter change, or after being disabled); otherwise only what changed.
+    bool full_redraw_ = true;
+    // The window origin at the last draw, to find the strips it moved into.
+    double drawn_origin_x_ = 0.0, drawn_origin_y_ = 0.0;
+    std::vector<TileIndex> changed_tiles_;
     bool was_reset_;
     bool use_approximate_time_sync_;
     int sensor_data_depth_;

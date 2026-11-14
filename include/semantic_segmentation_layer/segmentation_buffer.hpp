@@ -39,8 +39,11 @@
 #ifndef SEMANTIC_SEGMENTATION_LAYER__SEGMENTATION_BUFFER_HPP_
 #define SEMANTIC_SEGMENTATION_LAYER__SEGMENTATION_BUFFER_HPP_
 
+#include <deque>
+#include <iterator>
 #include <list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nav2_util/lifecycle_node.hpp"
@@ -80,10 +83,18 @@ namespace std {
     template<>
     struct hash<TileIndex> {
         size_t operator()(const TileIndex& coord) const {
-            // Compute individual hash values for two integers
-            // and combine them using bitwise XOR
-            // and bit shifting:
-            return std::hash<int>()(coord.x) ^ (std::hash<int>()(coord.y) << 1);
+            // Pack both indexes into 64 bits and mix them (murmur3 finalizer).
+            // x ^ (y << 1) put a 2D grid's tiles into very few distinct values:
+            // ~250k tiles shared chains up to ~170 long, and every find, insert
+            // and erase walked them.
+            uint64_t k = (static_cast<uint64_t>(static_cast<uint32_t>(coord.x)) << 32) |
+                         static_cast<uint32_t>(coord.y);
+            k ^= k >> 33;
+            k *= 0xff51afd7ed558ccdULL;
+            k ^= k >> 33;
+            k *= 0xc4ceb9fe1a85ec53ULL;
+            k ^= k >> 33;
+            return static_cast<size_t>(k);
         }
     };
 }
@@ -345,6 +356,16 @@ class SegmentationTileMap {
         float resolution_;
         float decay_time_;
         std::recursive_mutex lock_;
+        // Every push, grouped by its observation's timestamp, oldest first. A
+        // tile's observations can only expire when the batch they came in
+        // expires, so the purge visits those tiles and no others, instead of
+        // every tile in the map each time.
+        std::deque<std::pair<double, std::vector<TileIndex>>> batches_;
+        // Tiles whose observations changed (pushed or purged) since the layer
+        // last took them; the layer redraws only these. A tile may appear more
+        // than once, or be gone from the map by then: drawing is idempotent,
+        // and a tile no longer in the map is skipped.
+        std::vector<TileIndex> dirty_;
 
 
     public:
@@ -433,29 +454,87 @@ class SegmentationTileMap {
                 queue.setDecayTime(decay_time_);
                 queue.push(obs, dominant_priority);
             }
+            dirty_.push_back(idx);
+            batchFor(obs.timestamp).push_back(idx);
         }
 
         /**
-         * @brief Removes observations older than the decay time from all tiles.
+         * @brief Removes observations older than the decay time.
+         * Only tiles in expired batches can hold expired observations, so only
+         * they are visited; the result is the same as purging every tile.
          * @param current_time The current time for comparison.
          */
         void purgeOldObservations(double current_time)
         {
-            std::vector<TileIndex> tiles_to_remove;
-            for (auto& tile : tile_map_)
+            while (!batches_.empty() && current_time - batches_.front().first > decay_time_)
             {
-                tile.second.purgeOld(current_time);
-                if(tile.second.empty())
+                for (const auto& idx : batches_.front().second)
                 {
-                    tiles_to_remove.emplace_back(tile.first);
+                    auto it = tile_map_.find(idx);
+                    if (it == tile_map_.end())
+                    {
+                        continue;  // already erased through an earlier batch
+                    }
+                    it->second.purgeOld(current_time);
+                    if (it->second.empty())
+                    {
+                        tile_map_.erase(it);
+                    }
+                    else
+                    {
+                        dirty_.push_back(idx);
+                    }
                 }
-            }
-            if(tile_map_.size() > 0)
-            for (auto& tile : tiles_to_remove)
-            {
-                tile_map_.erase(tile);
+                batches_.pop_front();
             }
         }
+
+        /**
+         * @brief Moves the tiles changed since the last call into `out`.
+         */
+        void takeDirty(std::vector<TileIndex>& out)
+        {
+            out.clear();
+            out.swap(dirty_);
+        }
+
+        /**
+         * @brief Forgets the changed-tile set (for a full redraw, which covers it).
+         */
+        void clearDirty() { dirty_.clear(); }
+
+        /**
+         * @brief The tile's observations, or nullptr if the map has no such tile.
+         */
+        TemporalObservationQueue* find(const TileIndex& idx)
+        {
+            auto it = tile_map_.find(idx);
+            return it == tile_map_.end() ? nullptr : &it->second;
+        }
+
+    private:
+        // The batch for a timestamp, kept in time order. Masks arrive in order,
+        // so this is almost always the last batch or a new one at the end.
+        std::vector<TileIndex>& batchFor(double t)
+        {
+            if (batches_.empty() || t > batches_.back().first)
+            {
+                batches_.emplace_back(t, std::vector<TileIndex>());
+                return batches_.back().second;
+            }
+            auto it = batches_.end();
+            while (it != batches_.begin() && std::prev(it)->first > t)
+            {
+                --it;
+            }
+            if (it != batches_.begin() && std::prev(it)->first == t)
+            {
+                return std::prev(it)->second;
+            }
+            return batches_.emplace(it, t, std::vector<TileIndex>())->second;
+        }
+
+    public:
 };
 
 /**

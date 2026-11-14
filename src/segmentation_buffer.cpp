@@ -199,7 +199,11 @@ void SegmentationBuffer::bufferSegmentation(
       }
     }
 
-    // emplace the best observations in the mask into the tile map
+    // emplace the best observations in the mask into the tile map. Only this
+    // part needs the buffer lock (which the layer's updateBounds takes while
+    // holding the costmap lock): the transform and the pixel loop above work
+    // on this message alone.
+    std::lock_guard<std::recursive_mutex> buffer_guard(lock_);
     temporal_tile_map_->lock();
     temporal_tile_map_->purgeOldObservations(cloud_time_seconds);
     for (auto& idx : best_observations_idxs)

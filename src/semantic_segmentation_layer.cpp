@@ -38,6 +38,7 @@
 #include "semantic_segmentation_layer/semantic_segmentation_layer.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "nav2_costmap_2d/costmap_math.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
@@ -310,6 +311,15 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
   }
   if (!enabled_)
   {
+    // Tiles keep arriving while disabled (the indoor gate); draw them all
+    // when enabled again, and do not let the changed-tile sets grow meanwhile.
+    full_redraw_ = true;
+    for (auto & buffer : segmentation_buffers_)
+    {
+      buffer->lock();
+      buffer->getSegmentationTileMap()->clearDirty();
+      buffer->unlock();
+    }
     return;
   }
 
@@ -333,26 +343,25 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
   // Process each tile map one at a time
   for (auto& tile_map_pair : segmentation_tile_maps)
   {
+    auto& tile_map = tile_map_pair.first;
     auto buffer = tile_map_pair.second;
     buffer->lock();
     
     // Purge old observations in updateBounds before computing costs to ensure the costmap accurately reflects the current state after decay, maintaining consistency between the buffer and the costmap.
-    tile_map_pair.first->purgeOldObservations(current_time);
-        
-    for(auto& tile: *tile_map_pair.first)
+    tile_map->purgeOldObservations(current_time);
+
+    // Writes one tile's cost into this layer's grid, exactly as the full walk
+    // over the tile map used to.
+    auto draw = [&](const TileIndex & idx, const TemporalObservationQueue & obs_queue)
     {
-      // Check if the tile has valid observations after purge
-      if (tile.second.empty()) {
-        continue;
+      if (obs_queue.empty()) {
+        return;
       }
-      
-      TileWorldXY tile_world_coords = tile_map_pair.first->indexToWorld(tile.first.x, tile.first.y);
-      TemporalObservationQueue& obs_queue = tile.second;      
+      TileWorldXY tile_world_coords = tile_map->indexToWorld(idx.x, idx.y);
       unsigned int mx, my;
       if (!worldToMap(tile_world_coords.x, tile_world_coords.y, mx, my))
       {
-        RCLCPP_DEBUG(logger_, "Computing map coords failed");
-        continue;
+        return;
       }
       unsigned int index = getIndex(mx, my);
       CostHeuristicParams cost_params = buffer->getCostForClassId(obs_queue.getClassId());
@@ -366,9 +375,83 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
         costmap_[index] = cost_params.base_cost;
       }
       touch(tile_world_coords.x, tile_world_coords.y, min_x, min_y, max_x, max_y);
+    };
+
+    if (full_redraw_)
+    {
+      for (auto & tile : *tile_map)
+      {
+        draw(tile.first, tile.second);
+      }
+      tile_map->clearDirty();
+    }
+    else if (rolling_window_)
+    {
+      // Cells the window kept were shifted by updateOrigin and still hold
+      // their tiles' costs; redraw the tiles that changed, and the strip(s)
+      // the window moved into since the last update, which the full walk
+      // over the map used to cover.
+      // Most changed tiles are ahead of the window (the camera sees 12 m):
+      // skip those by index before looking them up.
+      TileIndex wlo = tile_map->worldToIndex(getOriginX(), getOriginY());
+      TileIndex whi = tile_map->worldToIndex(getOriginX() + getSizeInMetersX(),
+                                             getOriginY() + getSizeInMetersY());
+      tile_map->takeDirty(changed_tiles_);
+      for (const auto & idx : changed_tiles_)
+      {
+        if (idx.x < wlo.x - 1 || idx.x > whi.x + 1 || idx.y < wlo.y - 1 || idx.y > whi.y + 1) {
+          continue;
+        }
+        if (const TemporalObservationQueue * q = tile_map->find(idx)) {
+          draw(idx, *q);
+        }
+      }
+      auto draw_rect = [&](double x0, double y0, double x1, double y1)
+      {
+        TileIndex lo = tile_map->worldToIndex(x0, y0);
+        TileIndex hi = tile_map->worldToIndex(x1, y1);
+        for (int ix = lo.x - 1; ix <= hi.x + 1; ++ix)
+        {
+          for (int iy = lo.y - 1; iy <= hi.y + 1; ++iy)
+          {
+            TileIndex idx{ix, iy};
+            if (const TemporalObservationQueue * q = tile_map->find(idx)) {
+              draw(idx, *q);
+            }
+          }
+        }
+      };
+      const double ox = getOriginX(), oy = getOriginY();
+      const double w = getSizeInMetersX(), h = getSizeInMetersY();
+      const double px = drawn_origin_x_, py = drawn_origin_y_;
+      if (std::fabs(ox - px) >= w || std::fabs(oy - py) >= h)
+      {
+        draw_rect(ox, oy, ox + w, oy + h);
+      }
+      else
+      {
+        if (ox < px) { draw_rect(ox, oy, px, oy + h); }
+        if (ox > px) { draw_rect(px + w, oy, ox + w, oy + h); }
+        if (oy < py) { draw_rect(ox, oy, ox + w, py); }
+        if (oy > py) { draw_rect(ox, py + h, ox + w, oy + h); }
+      }
+    }
+    else
+    {
+      // Static map: cells of unchanged tiles already hold their cost.
+      tile_map->takeDirty(changed_tiles_);
+      for (const auto & idx : changed_tiles_)
+      {
+        if (const TemporalObservationQueue * q = tile_map->find(idx)) {
+          draw(idx, *q);
+        }
+      }
     }
     buffer->unlock();
   }
+  full_redraw_ = false;
+  drawn_origin_x_ = getOriginX();
+  drawn_origin_y_ = getOriginY();
 
   current_ = true;
 }
@@ -458,9 +541,8 @@ void SemanticSegmentationLayer::syncSegmPointcloudCb(
   // accumulated in a given tile
   sensor_msgs::msg::Image conf_mask = *segmentation;
   std::fill(conf_mask.data.begin(), conf_mask.data.end(), 255);
-  buffer->lock();
+  // bufferSegmentation takes the buffer lock itself, for the tile-map writes only.
   buffer->bufferSegmentation(*pointcloud, *segmentation, conf_mask);
-  buffer->unlock();
 }
 
 void SemanticSegmentationLayer::syncSegmConfPointcloudCb(const std::shared_ptr<const sensor_msgs::msg::Image>& segmentation,
@@ -491,9 +573,14 @@ void SemanticSegmentationLayer::syncSegmConfPointcloudCb(const std::shared_ptr<c
       RCLCPP_WARN(logger_, "Class map is empty because a labelinfo message has not been received for topic %s. Will not buffer message", buffer->getBufferSource().c_str());
       return;
     }
-    buffer->lock();
+    // bufferSegmentation takes the buffer lock itself, for the tile-map writes only.
     buffer->bufferSegmentation(*pointcloud, *segmentation, *confidence);
-    buffer->unlock();
+}
+
+void SemanticSegmentationLayer::matchSize()
+{
+  CostmapLayer::matchSize();
+  full_redraw_ = true;  // the grid was resized and cleared: draw every tile again
 }
 
 void SemanticSegmentationLayer::reset()
@@ -501,6 +588,7 @@ void SemanticSegmentationLayer::reset()
   resetMaps();
   current_ = false;
   was_reset_ = true;
+  full_redraw_ = true;
 }
 
 bool SemanticSegmentationLayer::getSegmentationTileMaps(
@@ -523,6 +611,7 @@ SemanticSegmentationLayer::dynamicParametersCallback(
 {
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
   auto result = rcl_interfaces::msg::SetParametersResult();
+  full_redraw_ = true;  // a class cost or range may have changed
   for (auto parameter : parameters) {
     const auto & type = parameter.get_type();
     const auto & name = parameter.get_name();
