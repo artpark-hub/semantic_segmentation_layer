@@ -8,7 +8,9 @@ costmap updates, 30 s decay, a bend) through:
   layer's changed-only drawing (rolling: changed tiles in the window plus the
   strips the window moved into; static: changed tiles).
 
-and fails if the two layer grids differ in any cell after any update. It also
+and fails if, after any update, a cell of a tile still in the map differs
+between the two, or a cell with no tile in the map is not back at 0 in the new
+code (the old code left such cells holding the last cost drawn into them). It also
 prints the time per mask and per update for each.
 
 ```bash

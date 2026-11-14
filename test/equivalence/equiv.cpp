@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
   Grid gB = gA;
   std::mt19937 rng(7); std::uniform_real_distribution<double> U(0, 1);
   double x = 0, y = 0, yaw = 0, v = 1.4;
-  bool first = true; double pdx = 0, pdy = 0; long mismatched_cycles = 0, cycles = 0, maxbad = 0;
+  bool first = true; double pdx = 0, pdy = 0; long stale_old = 0; long mismatched_cycles = 0, cycles = 0, maxbad = 0;
   double tBp = 0, tA = 0, tB = 0, tpA = 0, tpB = 0; size_t maxtiles = 0;
   for (int k = 0; k < 20 * 75; k++) {  // 75 s at 20 Hz ticks
     double t = 1000.0 + k * 0.05;
@@ -117,17 +117,35 @@ int main(int argc, char** argv) {
         std::vector<newv::TileIndex> ch; B.takeDirty(ch);
         for (auto& id : ch) if (auto* q = B.find(id)) draw(gB, B, id.x, id.y, *q);
       }
+      {  // cells of removed tiles go back to the default (0), as in the layer
+        std::vector<newv::TileIndex> er; B.takeErased(er);
+        for (auto& id : er) {
+          if (B.find(id)) continue;
+          auto w = B.indexToWorld(id.x, id.y); unsigned mx, my;
+          if (gB.w2m(w.x, w.y, mx, my)) gB.c[size_t(my) * gB.nx + mx] = 0;
+        }
+      }
       auto b2 = clk::now();
       pdx = gB.ox; pdy = gB.oy;
       first = false; tA += ms(b0, b1); tB += ms(b1, b2); cycles++;
-      long bad = 0; for (size_t i = 0; i < gA.c.size(); i++) bad += gA.c[i] != gB.c[i];
+      // Cells of tiles still in the map must match the old code exactly. The
+      // old code left the cells of removed tiles holding their last cost; the
+      // new one must have reset every cell without a live tile to 0.
+      std::vector<char> live(gA.c.size(), 0);
+      for (auto& tile : B) { auto w = B.indexToWorld(tile.first.x, tile.first.y); unsigned mx, my;
+        if (!tile.second.empty() && gB.w2m(w.x, w.y, mx, my)) live[size_t(my) * gB.nx + mx] = 1; }
+      long bad = 0;
+      for (size_t i = 0; i < gA.c.size(); i++) {
+        if (live[i]) bad += gA.c[i] != gB.c[i];
+        else { bad += gB.c[i] != 0; stale_old += gA.c[i] != 0; }
+      }
       if (bad) mismatched_cycles++; maxbad = std::max(maxbad, bad);
       maxtiles = std::max(maxtiles, size_t(A.size()));
       if (A.size() != B.size()) { printf("tile count differs at %.2f: %d vs %d\n", t, A.size(), B.size()); return 1; }
     }
   }
-  printf("%s: %ld updateBounds cycles, %ld with any differing cell (max %ld cells); up to %zu tiles\n",
-         rolling ? "rolling 8x8 m" : "static 120x120 m", cycles, mismatched_cycles, maxbad, maxtiles);
+  printf("%s: %ld updateBounds cycles, %ld with a wrong cell (max %ld cells); old code left %ld stale cell-updates; up to %zu tiles\n",
+         rolling ? "rolling 8x8 m" : "static 120x120 m", cycles, mismatched_cycles, maxbad, stale_old, maxtiles);
   printf("  per mask (purge+push): old %.2f ms, new %.2f ms;  per updateBounds (purge+draw): old %.2f ms, new %.2f ms\n",
          tpA / (1500 / 5), tpB / (1500 / 5), tA / cycles, tB / cycles);
   printf("  of which new purge %.2f ms\n", tBp / cycles);

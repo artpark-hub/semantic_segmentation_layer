@@ -447,6 +447,24 @@ void SemanticSegmentationLayer::updateBounds(double robot_x, double robot_y, dou
         }
       }
     }
+    // A tile whose observations have all expired is removed from the map, and
+    // its cell must go back to the layer's default: the cell otherwise kept
+    // the last cost drawn into it, so in a static (global) costmap a mark
+    // stayed until the camera saw that spot again. Unless the tile was
+    // observed again since, and so is back in the map and drawn above.
+    tile_map->takeErased(erased_tiles_);
+    for (const auto & idx : erased_tiles_)
+    {
+      if (tile_map->find(idx)) {
+        continue;
+      }
+      TileWorldXY w = tile_map->indexToWorld(idx.x, idx.y);
+      unsigned int mx, my;
+      if (worldToMap(w.x, w.y, mx, my)) {
+        costmap_[getIndex(mx, my)] = default_value_;
+        touch(w.x, w.y, min_x, min_y, max_x, max_y);
+      }
+    }
     buffer->unlock();
   }
   full_redraw_ = false;

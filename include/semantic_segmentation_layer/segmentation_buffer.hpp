@@ -366,6 +366,9 @@ class SegmentationTileMap {
         // than once, or be gone from the map by then: drawing is idempotent,
         // and a tile no longer in the map is skipped.
         std::vector<TileIndex> dirty_;
+        // Tiles the purge removed (all their observations expired) since the
+        // layer last took them; the layer clears their cells.
+        std::vector<TileIndex> erased_;
 
 
     public:
@@ -479,6 +482,7 @@ class SegmentationTileMap {
                     if (it->second.empty())
                     {
                         tile_map_.erase(it);
+                        erased_.push_back(idx);
                     }
                     else
                     {
@@ -502,6 +506,17 @@ class SegmentationTileMap {
          * @brief Forgets the changed-tile set (for a full redraw, which covers it).
          */
         void clearDirty() { dirty_.clear(); }
+
+        /**
+         * @brief Moves the tiles removed since the last call into `out`. Kept
+         * while the layer is disabled, so their cells are cleared when it is
+         * enabled again.
+         */
+        void takeErased(std::vector<TileIndex>& out)
+        {
+            out.clear();
+            out.swap(erased_);
+        }
 
         /**
          * @brief The tile's observations, or nullptr if the map has no such tile.
