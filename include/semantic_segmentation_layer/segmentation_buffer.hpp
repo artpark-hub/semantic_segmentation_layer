@@ -806,6 +806,12 @@ class SegmentationBuffer
     inline void unlock() { lock_.unlock(); }
 
     /**
+     * @brief Takes the buffer lock if it is free.
+     * @return true if taken (then unlock() it).
+     */
+    inline bool tryLock() { return lock_.try_lock(); }
+
+    /**
      * @brief Reset last updated timestamp
      */
     void resetLastUpdated();

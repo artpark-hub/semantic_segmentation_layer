@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
   Grid gB = gA;
   std::mt19937 rng(7); std::uniform_real_distribution<double> U(0, 1);
   double x = 0, y = 0, yaw = 0, v = 1.4;
-  bool first = true; double pdx = 0, pdy = 0; long mismatched_cycles = 0, cycles = 0, maxbad = 0;
+  bool first = true; double pdx = 0, pdy = 0; int skips = 0; long skipped = 0; long stale_diff = 0; long mismatched_cycles = 0, cycles = 0, maxbad = 0;
   double tBp = 0, tA = 0, tB = 0, tpA = 0, tpB = 0; size_t maxtiles = 0;
   for (int k = 0; k < 20 * 75; k++) {  // 75 s at 20 Hz ticks
     double t = 1000.0 + k * 0.05;
@@ -90,6 +90,11 @@ int main(int argc, char** argv) {
       A.purgeOldObservations(tb);
       for (auto& tile : A) draw(gA, A, tile.first.x, tile.first.y, tile.second);
       auto b1 = clk::now();
+      // The layer skips a buffer whose mask is being written (at most 3 updates
+      // in a row); here 30% of updates at random, after the first.
+      bool skip = !first && skips < 3 && U(rng) < 0.3;
+      if (skip) { skips++; if (rolling) { /* window moved, nothing drawn */ } tA += ms(b0, b1); cycles++; skipped++; continue; }
+      skips = 0;
       B.purgeOldObservations(tb);
       auto bp = clk::now(); tBp += ms(b1, bp);
       if (first) { for (auto& tile : B) draw(gB, B, tile.first.x, tile.first.y, tile.second); B.clearDirty(); }
@@ -120,16 +125,23 @@ int main(int argc, char** argv) {
       auto b2 = clk::now();
       pdx = gB.ox; pdy = gB.oy;
       first = false; tA += ms(b0, b1); tB += ms(b1, b2); cycles++;
-      long bad = 0; for (size_t i = 0; i < gA.c.size(); i++) bad += gA.c[i] != gB.c[i];
+      // Cells of tiles still in the map must match exactly. Cells whose tile has
+      // expired keep whatever was last drawn into them (the layer never clears
+      // them), so they depend on update timing and are counted apart.
+      std::vector<char> live(gA.c.size(), 0);
+      for (auto& tile : A) { auto w = A.indexToWorld(tile.first.x, tile.first.y); unsigned mx, my;
+        if (!tile.second.empty() && gA.w2m(w.x, w.y, mx, my)) live[size_t(my) * gA.nx + mx] = 1; }
+      long bad = 0;
+      for (size_t i = 0; i < gA.c.size(); i++) { if (gA.c[i] != gB.c[i]) { if (live[i]) bad++; else stale_diff++; } }
       if (bad) mismatched_cycles++; maxbad = std::max(maxbad, bad);
       maxtiles = std::max(maxtiles, size_t(A.size()));
       if (A.size() != B.size()) { printf("tile count differs at %.2f: %d vs %d\n", t, A.size(), B.size()); return 1; }
     }
   }
-  printf("%s: %ld updateBounds cycles, %ld with any differing cell (max %ld cells); up to %zu tiles\n",
-         rolling ? "rolling 8x8 m" : "static 120x120 m", cycles, mismatched_cycles, maxbad, maxtiles);
+  printf("%s: %ld updateBounds cycles (%ld skipped by new), %ld drawn cycles with a differing cell of a live tile (max %ld cells); up to %zu tiles\n",
+         rolling ? "rolling 8x8 m" : "static 120x120 m", cycles, skipped, mismatched_cycles, maxbad, maxtiles);
   printf("  per mask (purge+push): old %.2f ms, new %.2f ms;  per updateBounds (purge+draw): old %.2f ms, new %.2f ms\n",
          tpA / (1500 / 5), tpB / (1500 / 5), tA / cycles, tB / cycles);
-  printf("  of which new purge %.2f ms\n", tBp / cycles);
+  printf("  of which new purge %.2f ms; differing cells of expired tiles (timing-dependent): %ld cell-updates\n", tBp / cycles, stale_diff);
   return mismatched_cycles ? 1 : 0;
 }

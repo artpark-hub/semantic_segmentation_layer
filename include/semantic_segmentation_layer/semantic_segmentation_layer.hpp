@@ -190,8 +190,17 @@ class SemanticSegmentationLayer : public nav2_costmap_2d::CostmapLayer
     // Redraw every tile on the next updateBounds (first update, reset, a
     // parameter change, or after being disabled); otherwise only what changed.
     bool full_redraw_ = true;
-    // The window origin at the last draw, to find the strips it moved into.
-    double drawn_origin_x_ = 0.0, drawn_origin_y_ = 0.0;
+    // Per buffer: whether its next draw must be full, the window origin at
+    // its last draw (to find the strips the window moved into since), and how
+    // many updates in a row it was skipped because a mask was being written.
+    struct DrawState
+    {
+      bool full = true;
+      double ox = 0.0, oy = 0.0;
+      int skips = 0;
+    };
+    std::vector<DrawState> draw_state_;
+    static constexpr int kMaxSkips = 3;
     std::vector<TileIndex> changed_tiles_;
     bool was_reset_;
     bool use_approximate_time_sync_;
