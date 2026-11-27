@@ -802,7 +802,10 @@ class SegmentationBuffer
 
     void createSegmentationCostMultimap(const vision_msgs::msg::LabelInfo& label_info);
 
-    bool isClassIdCostMapEmpty() { return segmentation_cost_multimap_->empty(); }
+    // null until the first LabelInfo message (createSegmentationCostMultimap): a mask
+    // and cloud pair can reach the sync callback before it, and ->empty() on the null
+    // pointer segfaulted controller_server at start-up (sim, 26-27 Nov 2026)
+    bool isClassIdCostMapEmpty() { return !segmentation_cost_multimap_ || segmentation_cost_multimap_->empty(); }
 
     /**
      * @brief  Check if the segmentation buffer is being update at its expected rate

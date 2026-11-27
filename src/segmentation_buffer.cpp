@@ -261,7 +261,9 @@ std::vector<std::string> SegmentationBuffer::getClassNamesForType(const std::str
 
 void SegmentationBuffer::updateClassMap(std::string new_class, CostHeuristicParams new_cost)
 {
-  segmentation_cost_multimap_->updateCostByName(new_class, new_cost);
+  if (segmentation_cost_multimap_) {   // null until the first LabelInfo
+    segmentation_cost_multimap_->updateCostByName(new_class, new_cost);
+  }
 }
 
 bool SegmentationBuffer::isCurrent() const
