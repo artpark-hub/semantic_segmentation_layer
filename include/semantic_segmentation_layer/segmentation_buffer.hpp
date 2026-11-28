@@ -844,6 +844,13 @@ class SegmentationBuffer
     void setMinObstacleDistance(double distance) { sq_min_lookahead_distance_ = pow(distance, 2); }
 
     void setMaxObstacleDistance(double distance) { sq_max_lookahead_distance_ = pow(distance, 2); }
+    /**
+     * @brief Ignore points more than this high above the sensor (in the global frame's z).
+     * A bridge deck, a gantry or a tree canopy is segmented as structure/bridge/tree, and
+     * without a height limit it lands on the 2D grid as a lethal wall under itself.
+     * Negative (the default) turns the limit off.
+     */
+    void setMaxHeightAboveSensor(double height) { max_height_above_sensor_ = height; }
 
     void updateClassMap(std::string new_class, CostHeuristicParams new_cost);
 
@@ -882,6 +889,7 @@ class SegmentationBuffer
     std::string buffer_source_;
     std::recursive_mutex lock_;  ///< @brief A lock for accessing data in callbacks safely
     double sq_max_lookahead_distance_;
+    double max_height_above_sensor_ = -1.0;
     double sq_min_lookahead_distance_;
     tf2::Duration tf_tolerance_;
     

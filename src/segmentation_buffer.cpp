@@ -158,7 +158,9 @@ void SegmentationBuffer::bufferSegmentation(
           std::pow(*(iter_x_global) - global_origin.point.x, 2) +
           std::pow(*(iter_y_global) - global_origin.point.y, 2) +
           std::pow(*(iter_z_global) - global_origin.point.z, 2);
-        if (sq_dist >= sq_max_lookahead_distance_ || sq_dist <= sq_min_lookahead_distance_)
+        if (sq_dist >= sq_max_lookahead_distance_ || sq_dist <= sq_min_lookahead_distance_ ||
+            (max_height_above_sensor_ >= 0.0 &&
+             *(iter_z_global) - global_origin.point.z > max_height_above_sensor_))
         {
           ++iter_x_global;
           ++iter_y_global;

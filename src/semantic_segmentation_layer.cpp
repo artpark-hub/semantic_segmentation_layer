@@ -113,6 +113,7 @@ void SemanticSegmentationLayer::onInitialize()
     declareParameter(source + "." + "class_types", rclcpp::ParameterValue(std::vector<std::string>({})));
     declareParameter(source + "." + "max_obstacle_distance", rclcpp::ParameterValue(5.0));
     declareParameter(source + "." + "min_obstacle_distance", rclcpp::ParameterValue(0.3));
+    declareParameter(source + "." + "max_height_above_sensor", rclcpp::ParameterValue(-1.0));
     declareParameter(source + "." + "tile_map_decay_time", rclcpp::ParameterValue(5.0));
     declareParameter(source + "." + "visualize_tile_map", rclcpp::ParameterValue(false));
     declareParameter(source + "." + "use_cost_selection", rclcpp::ParameterValue(true));
@@ -199,6 +200,14 @@ void SemanticSegmentationLayer::onInitialize()
       min_obstacle_distance, *tf_, global_frame_, "",
       tf2::durationFromSec(transform_tolerance), getResolution(), tile_map_decay_time, visualize_tile_map,
       use_cost_selection);
+
+    double max_height_above_sensor = -1.0;
+    node->get_parameter(name_ + "." + source + "." + "max_height_above_sensor", max_height_above_sensor);
+    segmentation_buffer->setMaxHeightAboveSensor(max_height_above_sensor);
+    if (max_height_above_sensor >= 0.0) {
+      RCLCPP_INFO(logger_, "Source %s: points more than %.2f m above the sensor are ignored",
+                  source.c_str(), max_height_above_sensor);
+    }
 
     segmentation_buffers_.push_back(segmentation_buffer);
     
@@ -648,6 +657,12 @@ SemanticSegmentationLayer::dynamicParametersCallback(
           for (auto & buffer : segmentation_buffers_) {
             if (buffer->getBufferSource() == source) {
               buffer->setMaxObstacleDistance(parameter.as_double());
+            }
+          }
+        } else if (name == name_ + "." + source + "." + "max_height_above_sensor") {
+          for (auto & buffer : segmentation_buffers_) {
+            if (buffer->getBufferSource() == source) {
+              buffer->setMaxHeightAboveSensor(parameter.as_double());
             }
           }
         } else if (name == name_ + "." + source + "." + "min_obstacle_distance") {
